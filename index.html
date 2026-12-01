@@ -48,6 +48,13 @@
   th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); }
   td.mono { font-family:ui-monospace,Menlo,monospace; }
   h2 { font-size:14px; margin:0 0 8px; }
+  #camCtl { display:none; margin-top:8px; }
+  #camCtl.show { display:block; }
+  .ctlrow { display:flex; gap:8px; align-items:center; margin-top:8px; }
+  .ctlrow select { flex:1; min-width:0; padding:10px; border:1px solid var(--line); border-radius:8px; font:inherit; background:#fff; }
+  .ctlrow input[type=range] { flex:1; padding:0; border:0; }
+  #torchBtn.on { background:#fde68a; color:#92400e; }
+  #reader video { width:100% !important; }
   #settings { display:none; }
   #settings.show { display:block; }
   @media (max-width:520px){ .grid { grid-template-columns:1fr 1fr; } .grid .wide { grid-column:1 / -1; } th.hide, td.hide { display:none; } }
@@ -82,9 +89,23 @@
     <div class="scanrow">
       <input id="scanBox" placeholder="Handheld scan / type, then Enter" autocomplete="off" autocapitalize="characters" spellcheck="false">
     </div>
-    <button id="camBtn" type="button" class="primary big">📷 Start camera scanning</button>
+    <div class="scanrow" style="margin-top:10px">
+      <button id="camBtn" type="button" class="primary" style="flex:1;padding:15px">📷 Live scan</button>
+      <button id="photoBtn" type="button" style="flex:1;padding:15px">🖼️ Photo of label</button>
+    </div>
+    <input id="photoInput" type="file" accept="image/*" capture="environment" style="display:none">
     <div id="reader"></div>
-    <div class="hint">Scan the label barcodes in any order. IMEI, serial and product barcode are recognised automatically.</div>
+    <div id="camCtl">
+      <div class="ctlrow">
+        <select id="camSel"></select>
+        <button type="button" id="torchBtn">🔦</button>
+      </div>
+      <div class="ctlrow" id="zoomRow">
+        <span>🔍</span><input type="range" id="zoom" min="1" max="5" step="0.1" value="1"><b id="zoomVal">1.0×</b>
+      </div>
+      <div class="hint">Hold the phone about 15–20 cm away and use zoom instead of moving closer. Tap the picture to refocus. If it stays blurry, pick a different lens.</div>
+    </div>
+    <div class="hint">Scan the label barcodes in any order. IMEI, serial and product barcode are recognised automatically. <b>Photo of label</b> reads the whole label at once with your normal camera app.</div>
   </div>
 
   <div class="card">
@@ -313,25 +334,122 @@ window.addEventListener('offline', () => net(false));
 setInterval(flushQueue, 30000);
 
 /* ---------- camera ---------- */
-$('camBtn').onclick = async () => {
-  if (cam) { await cam.stop().catch(()=>{}); cam = null; $('reader').style.display = 'none'; $('camBtn').textContent = '📷 Start camera scanning'; return; }
+const FORMATS = () => [Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.EAN_13,
+                       Html5QrcodeSupportedFormats.CODE_39, Html5QrcodeSupportedFormats.QR_CODE];
+let torchOn = false;
+
+async function startCam() {
   if (typeof Html5Qrcode === 'undefined') return msg('err', 'Camera library did not load. Check internet, then reload.');
   if (!window.isSecureContext) return msg('err', 'Camera needs an https:// link. Open the hosted page, not a downloaded file.');
   $('reader').style.display = 'block';
-  cam = new Html5Qrcode('reader', { formatsToSupport: [
-      Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.EAN_13,
-      Html5QrcodeSupportedFormats.CODE_39, Html5QrcodeSupportedFormats.QR_CODE ],
+  cam = new Html5Qrcode('reader', { formatsToSupport: FORMATS(),
     experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false });
+  const devId = LS.get('camId', '');
+  // High resolution + continuous focus; a chosen lens overrides the default back camera.
+  const vc = { width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] };
+  if (devId) vc.deviceId = { exact: devId }; else vc.facingMode = 'environment';
   try {
-    await cam.start({ facingMode: 'environment' },
-      { fps: 12, qrbox: (w, h) => ({ width: Math.floor(w * 0.92), height: Math.max(80, Math.floor(Math.min(h, w) * 0.3)) }),
-        videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] } },
+    await cam.start(devId ? { deviceId: { exact: devId } } : { facingMode: 'environment' },
+      { fps: 15, videoConstraints: vc,
+        qrbox: (w, h) => ({ width: Math.floor(w * 0.95), height: Math.max(90, Math.floor(Math.min(h, w) * 0.35)) }) },
       text => handleCode(text), () => {});
-    $('camBtn').textContent = '✕ Stop camera';
   } catch (e) {
     cam = null; $('reader').style.display = 'none';
-    msg('err', 'Camera unavailable: ' + (e.message || e) + '. Allow camera permission for this site.');
+    if (devId) { LS.set('camId', ''); return msg('err', 'That lens failed. Tap Live scan again to use the default camera.'); }
+    return msg('err', 'Camera unavailable: ' + (e.message || e) + '. Allow camera permission for this site.');
   }
+  $('camBtn').textContent = '✕ Stop';
+  $('camCtl').classList.add('show');
+  setupControls();
+}
+
+async function stopCam() {
+  if (cam) await cam.stop().catch(() => {});
+  cam = null; torchOn = false;
+  $('reader').style.display = 'none'; $('camCtl').classList.remove('show');
+  $('torchBtn').classList.remove('on'); $('camBtn').textContent = '📷 Live scan';
+}
+
+async function setupControls() {
+  // Lens list (phones with several back cameras often open the wide lens, which can't focus close up)
+  try {
+    const cams = await Html5Qrcode.getCameras();
+    const cur = (cam.getRunningTrackSettings && cam.getRunningTrackSettings().deviceId) || LS.get('camId', '');
+    $('camSel').innerHTML = cams.map((c, i) =>
+      `<option value="${esc(c.id)}" ${c.id === cur ? 'selected' : ''}>${esc(c.label || 'Camera ' + (i + 1))}</option>`).join('');
+    $('camSel').style.display = cams.length > 1 ? '' : 'none';
+  } catch (e) { $('camSel').style.display = 'none'; }
+
+  let caps = {};
+  try { caps = cam.getRunningTrackCapabilities() || {}; } catch (e) {}
+  // Zoom
+  if (caps.zoom) {
+    const z = $('zoom');
+    z.min = caps.zoom.min || 1; z.max = Math.min(caps.zoom.max || 5, 8); z.step = caps.zoom.step || 0.1;
+    const want = Math.min(+z.max, Math.max(+z.min, LS.get('zoom', 2)));   // start at 2× by default
+    z.value = want; applyZoom(want);
+    $('zoomRow').style.display = '';
+  } else {
+    $('zoomRow').style.display = 'none';
+  }
+  $('torchBtn').style.display = caps.torch ? '' : 'none';
+}
+
+function applyZoom(v) {
+  $('zoomVal').textContent = (+v).toFixed(1) + '×';
+  if (cam) cam.applyVideoConstraints({ advanced: [{ zoom: +v }] }).catch(() => {});
+  LS.set('zoom', +v);
+}
+
+$('camBtn').onclick = () => cam ? stopCam() : startCam();
+$('zoom').addEventListener('input', e => applyZoom(e.target.value));
+$('camSel').onchange = async e => { LS.set('camId', e.target.value); await stopCam(); startCam(); };
+$('torchBtn').onclick = () => {
+  if (!cam) return;
+  torchOn = !torchOn;
+  cam.applyVideoConstraints({ advanced: [{ torch: torchOn }] }).catch(() => {});
+  $('torchBtn').classList.toggle('on', torchOn);
+};
+// Tap the picture to force a refocus
+$('reader').addEventListener('click', () => {
+  if (!cam) return;
+  cam.applyVideoConstraints({ advanced: [{ focusMode: 'single-shot' }] })
+    .then(() => setTimeout(() => cam && cam.applyVideoConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 800))
+    .catch(() => {});
+});
+
+/* ---------- photo of the whole label ---------- */
+$('photoBtn').onclick = () => $('photoInput').click();
+$('photoInput').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  if (cam) await stopCam();
+  msg('warn', 'Reading barcodes from photo…');
+  let codes = [];
+  // Native detector (Android Chrome) finds every barcode in one picture.
+  if ('BarcodeDetector' in window) {
+    try {
+      const det = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'code_39', 'qr_code'] });
+      const bmp = await createImageBitmap(file);
+      codes = (await det.detect(bmp)).map(b => b.rawValue);
+    } catch (err) {}
+  }
+  // Fallback (iPhone etc.): library reads one barcode per photo.
+  if (!codes.length && typeof Html5Qrcode !== 'undefined') {
+    try {
+      const tmp = new Html5Qrcode('reader', { formatsToSupport: FORMATS(), verbose: false });
+      codes = [await tmp.scanFile(file, false)];
+      tmp.clear();
+    } catch (err) {}
+  }
+  if (!codes.length) return msg('err', 'No barcode found. Take the photo closer, in good light, and keep the label flat and sharp.');
+  const prevAuto = $('autoSave').checked;
+  $('autoSave').checked = false;                 // read everything first, then save once
+  [...new Set(codes)].forEach(c => { lastCode = ''; handleCode(c); });
+  $('autoSave').checked = prevAuto;
+  const got = ['imei', 'serial', 'ean'].filter(f => $(f).value).map(f => f.toUpperCase()).join(', ');
+  msg('ok', 'Found ' + codes.length + ' barcode(s): ' + (got || 'none recognised'));
+  if (prevAuto && $('imei').value && $('serial').value) save();
 };
 
 /* ---------- start ---------- */
