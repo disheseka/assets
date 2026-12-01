@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#1d4ed8">
+<title>Device Intake</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1f2328; --mute:#6b7280; --line:#e5e7eb;
+          --ok:#15803d; --okbg:#dcfce7; --warn:#b45309; --warnbg:#fef3c7; --err:#b91c1c; --errbg:#fee2e2; --acc:#1d4ed8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:12px 16px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:17px; margin:0; }
+  header .meta { font-size:12px; color:var(--mute); text-align:right; }
+  #net { display:inline-block; width:8px; height:8px; border-radius:50%; background:#9ca3af; margin-right:4px; }
+  #net.on { background:var(--ok); } #net.off { background:var(--err); }
+  main { max-width:720px; margin:0 auto; padding:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .scanrow { display:flex; gap:8px; }
+  #scanBox { flex:1; min-width:0; font-size:17px; padding:12px; border:2px solid var(--acc); border-radius:10px; font-family:ui-monospace,Menlo,monospace; }
+  button { font:inherit; border:0; border-radius:10px; padding:11px 14px; cursor:pointer; background:#eef2ff; color:var(--acc); font-weight:600; }
+  button.primary { background:var(--acc); color:#fff; }
+  button.big { width:100%; padding:16px; font-size:17px; margin-top:10px; }
+  button:disabled { opacity:.5; cursor:default; }
+  #reader { margin-top:10px; border-radius:10px; overflow:hidden; display:none; }
+  .hint { font-size:12px; color:var(--mute); margin-top:6px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .chip { font-size:12px; padding:4px 10px; border-radius:99px; background:#f3f4f6; color:var(--mute); }
+  .chip.on { background:var(--okbg); color:var(--ok); font-weight:600; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .grid .full { grid-column:1 / -1; }
+  label { display:block; font-size:12px; color:var(--mute); margin-bottom:3px; }
+  input { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+  input.mono { font-family:ui-monospace,Menlo,monospace; }
+  input.filled { border-color:var(--ok); background:#f7fef9; }
+  .actions { display:flex; gap:8px; align-items:center; margin-top:12px; flex-wrap:wrap; }
+  .actions .spacer { flex:1; }
+  .toggle { font-size:13px; color:var(--mute); display:flex; gap:6px; align-items:center; margin:0; }
+  #msg { display:none; padding:10px 12px; border-radius:10px; margin-bottom:12px; font-weight:600; position:sticky; top:60px; z-index:4; }
+  #msg.ok { display:block; background:var(--okbg); color:var(--ok); }
+  #msg.warn { display:block; background:var(--warnbg); color:var(--warn); }
+  #msg.err { display:block; background:var(--errbg); color:var(--err); }
+  #queueBar { display:none; background:var(--warnbg); color:var(--warn); padding:10px 12px; border-radius:10px; margin-bottom:12px; font-size:13px; align-items:center; gap:8px; }
+  #queueBar.show { display:flex; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); }
+  td.mono { font-family:ui-monospace,Menlo,monospace; }
+  h2 { font-size:14px; margin:0 0 8px; }
+  #settings { display:none; }
+  #settings.show { display:block; }
+  @media (max-width:520px){ .grid { grid-template-columns:1fr 1fr; } .grid .wide { grid-column:1 / -1; } th.hide, td.hide { display:none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Device Intake</h1>
+  <div class="meta">
+    <div><span id="net"></span><span id="sheetName">Not connected</span></div>
+    <div><b id="total">0</b> in sheet · <b id="session">0</b> this session</div>
+  </div>
+  <button id="gear" type="button" title="Settings" style="padding:8px 10px">⚙︎</button>
+</header>
+<main>
+  <div id="msg"></div>
+  <div id="queueBar"><span id="queueText"></span><span style="flex:1"></span><button type="button" id="retryBtn">Retry now</button></div>
+
+  <!-- Settings (shown on first open) -->
+  <div class="card" id="settings">
+    <h2>Connect to Google Sheet</h2>
+    <div class="grid">
+      <div class="full"><label>Web app URL (ends in /exec)</label><input id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>
+      <div><label>Access key</label><input id="cfgKey" type="password"></div>
+      <div><label>Your name</label><input id="cfgName" placeholder="Shown in Scanned By"></div>
+    </div>
+    <div class="actions"><span class="spacer"></span><button type="button" class="primary" id="cfgSave">Connect</button></div>
+    <div class="hint">Saved on this phone only. Ask the sheet owner for the URL and key.</div>
+  </div>
+
+  <div class="card">
+    <div class="scanrow">
+      <input id="scanBox" placeholder="Handheld scan / type, then Enter" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    </div>
+    <button id="camBtn" type="button" class="primary big">📷 Start camera scanning</button>
+    <div id="reader"></div>
+    <div class="hint">Scan the label barcodes in any order. IMEI, serial and product barcode are recognised automatically.</div>
+  </div>
+
+  <div class="card">
+    <div class="chips">
+      <span class="chip" id="c-ean">EAN</span>
+      <span class="chip" id="c-model">Model</span>
+      <span class="chip" id="c-imei">IMEI</span>
+      <span class="chip" id="c-serial">Serial</span>
+    </div>
+    <div class="grid">
+      <div><label>Model</label><input id="model" placeholder="SM-X135G"></div>
+      <div><label>RAM / Storage</label><input id="spec" placeholder="4GB | 64GB"></div>
+      <div><label>Colour</label><input id="colour" placeholder="Silver"></div>
+      <div><label>EAN</label><input id="ean" class="mono" inputmode="numeric"></div>
+      <div class="wide"><label>IMEI</label><input id="imei" class="mono" inputmode="numeric"></div>
+      <div class="wide"><label>Serial No</label><input id="serial" class="mono" autocapitalize="characters"></div>
+      <div><label>Office</label><input id="office" list="officeList"><datalist id="officeList"></datalist></div>
+      <div><label>Assigned To</label><input id="assignedTo"></div>
+      <div class="full"><label>Notes</label><input id="notes"></div>
+    </div>
+    <div class="actions">
+      <label class="toggle"><input type="checkbox" id="autoSave" checked style="width:auto"> Auto-save when IMEI + serial scanned</label>
+      <span class="spacer"></span>
+      <button type="button" id="clearBtn">Clear</button>
+      <button type="button" class="primary" id="saveBtn">Save</button>
+    </div>
+    <div class="hint">After saving, model, colour and office stay filled for the next box in the batch.</div>
+  </div>
+
+  <div class="card">
+    <h2>Recently added</h2>
+    <table><thead><tr><th>Time</th><th class="hide">Model</th><th>IMEI</th><th>Serial</th></tr></thead><tbody id="recent"></tbody></table>
+  </div>
+</main>
+
+<script>
+/* ===== Optional: hard-code these so staff never see the settings screen ===== */
+const DEFAULT_URL = '';   // e.g. 'https://script.google.com/macros/s/AKfy.../exec'
+const DEFAULT_KEY = '';   // must match API_KEY in Code.gs
+/* =========================================================================== */
+
+const $ = id => document.getElementById(id);
+const F = ['model','spec','colour','ean','imei','serial','office','assignedTo','notes'];
+const LS = {
+  get: (k, d) => { try { const v = localStorage.getItem('di_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set: (k, v) => { try { localStorage.setItem('di_' + k, JSON.stringify(v)); } catch (e) {} }
+};
+let cfg = { url: LS.get('url', DEFAULT_URL), key: LS.get('key', DEFAULT_KEY), name: LS.get('name', '') };
+let MODELS = LS.get('models', {}), queue = LS.get('queue', []);
+let saving = false, sessionCount = 0, lastCode = '', lastAt = 0, cam = null;
+
+/* ---------- barcode classification ---------- */
+function luhn(s) {
+  let sum = 0;
+  for (let i = 0; i < s.length; i++) {
+    let d = +s[s.length - 1 - i];
+    if (i % 2) { d *= 2; if (d > 9) d -= 9; }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+function classify(raw) {
+  let s = String(raw).trim().replace(/^(IMEI|S\/N|SN|SERIAL)\s*[:#]?\s*/i, '').replace(/\s+/g, '');
+  if (/^\d{15}$/.test(s) && luhn(s)) return { type: 'imei', value: s };
+  if (/^\d{16}$/.test(s) && luhn(s.slice(0,15))) return { type: 'imei', value: s.slice(0,15) };
+  if (/^\d{8}$|^\d{12,14}$/.test(s)) return { type: 'ean', value: s };
+  if (/^SM-[A-Z0-9]+$/i.test(s)) return { type: 'model', value: s.toUpperCase() };
+  if (/^[A-Z0-9]{8,20}$/i.test(s) && /[A-Z]/i.test(s) && /\d/.test(s)) return { type: 'serial', value: s.toUpperCase() };
+  return { type: 'unknown', value: s };
+}
+
+/* ---------- handle one scanned code ---------- */
+function handleCode(raw) {
+  const now = Date.now();
+  if (raw === lastCode && now - lastAt < 2500) return;   // camera reads the same code repeatedly
+  lastCode = raw; lastAt = now;
+  const c = classify(raw);
+  if (c.type === 'imei') {
+    if ($('imei').value && $('imei').value !== c.value) { if ($('serial').value) msg('warn', 'New IMEI scanned. Previous unsaved device replaced.'); $('serial').value = ''; }
+    $('imei').value = c.value; beep();
+  } else if (c.type === 'serial') {
+    if ($('serial').value && $('serial').value !== c.value && $('imei').value) { msg('warn', 'New serial scanned. Previous unsaved device replaced.'); $('imei').value = ''; }
+    $('serial').value = c.value; beep();
+  } else if (c.type === 'ean') {
+    $('ean').value = c.value;
+    const m = MODELS[c.value];
+    if (m) { $('model').value = m.model; $('spec').value = m.spec; $('colour').value = m.colour; }
+    else if (!$('model').value) msg('warn', 'New product barcode. Type model, RAM/storage and colour once. They will fill automatically next time.');
+    beep();
+  } else if (c.type === 'model') {
+    $('model').value = c.value; beep();
+  } else {
+    msg('warn', 'Not recognised: ' + c.value); beep(220);
+  }
+  refresh();
+  if ($('autoSave').checked && $('imei').value && $('serial').value) save();
+}
+
+/* ---------- talk to Google Sheets ---------- */
+async function api(method, payload) {
+  if (!cfg.url) throw new Error('Not connected. Open settings ⚙︎.');
+  const opts = method === 'GET' ? {} : { method: 'POST', body: JSON.stringify(payload) }; // text/plain = no CORS preflight
+  const url = method === 'GET' ? cfg.url + '?key=' + encodeURIComponent(cfg.key) + '&t=' + Date.now() : cfg.url;
+  const res = await fetch(url, Object.assign({ redirect: 'follow' }, opts));
+  const data = await res.json();
+  if (data.error) throw Object.assign(new Error(data.error), { server: true });
+  return data;
+}
+
+async function save() {
+  if (saving) return;
+  const rec = {}; F.forEach(f => rec[f] = $(f).value.trim());
+  rec.scannedBy = cfg.name;
+  if (!rec.imei && !rec.serial) return msg('err', 'Scan an IMEI or a serial number first.');
+  if (rec.imei && !(/^\d{15}$/.test(rec.imei) && luhn(rec.imei))) return msg('err', 'IMEI not valid (15 digits with a correct check digit).');
+  if (queue.some(q => (rec.imei && q.imei === rec.imei) || (rec.serial && q.serial === rec.serial))) return msg('err', 'This device is already waiting in the offline queue.');
+
+  if (rec.ean && rec.model) { MODELS[rec.ean] = { model: rec.model, spec: rec.spec, colour: rec.colour }; LS.set('models', MODELS); }
+  saving = true; busy(true);
+  try {
+    const r = await api('POST', { key: cfg.key, record: rec });
+    if (r.duplicate) { msg('err', 'Already in the sheet (row ' + r.row + ', same ' + r.field + '). Not saved again.'); beep(180, 400); buzz([100,80,100]); return; }
+    done(rec, '✓ Saved to row ' + r.row + ': ' + (rec.imei || rec.serial));
+    $('total').textContent = r.total; renderRecent(r.recent); net(true);
+  } catch (e) {
+    if (e.server) { msg('err', 'Sheet said: ' + e.message); return; }
+    queue.push(rec); LS.set('queue', queue); showQueue(); net(false);
+    done(rec, '⏳ No connection. Kept on the phone and will send automatically.');
+  } finally { saving = false; busy(false); }
+}
+function done(rec, text) {
+  sessionCount++; $('session').textContent = sessionCount;
+  msg(text.startsWith('✓') ? 'ok' : 'warn', text); beep(1200, 120); buzz(80);
+  ['imei','serial','assignedTo','notes'].forEach(f => $(f).value = '');
+  LS.set('sticky', { model: $('model').value, spec: $('spec').value, colour: $('colour').value, ean: $('ean').value, office: $('office').value });
+  refresh(); focusScan();
+}
+
+async function flushQueue() {
+  if (!queue.length || !cfg.url) return;
+  const remaining = [];
+  let sent = 0, dups = 0, last;
+  for (const rec of queue) {
+    try {
+      const r = await api('POST', { key: cfg.key, record: rec });
+      if (r.duplicate) dups++; else { sent++; last = r; }
+    } catch (e) { if (e.server) dups++; else remaining.push(rec); }
+  }
+  queue = remaining; LS.set('queue', queue); showQueue();
+  if (last) { $('total').textContent = last.total; renderRecent(last.recent); }
+  if (sent || dups) { net(true); msg('ok', 'Sent ' + sent + ' queued device(s)' + (dups ? ', ' + dups + ' skipped as duplicates' : '') + '.'); }
+}
+function showQueue() {
+  $('queueBar').classList.toggle('show', queue.length > 0);
+  $('queueText').textContent = queue.length + ' device(s) waiting to upload';
+}
+
+async function connect() {
+  if (!cfg.url) { $('settings').classList.add('show'); return; }
+  try {
+    const d = await api('GET');
+    MODELS = Object.assign(MODELS, d.models || {}); LS.set('models', MODELS);
+    $('sheetName').textContent = d.sheet || 'Connected';
+    $('total').textContent = d.total;
+    $('officeList').innerHTML = (d.offices || []).map(o => `<option value="${esc(o)}">`).join('');
+    renderRecent(d.recent); net(true);
+    $('settings').classList.remove('show');
+    flushQueue();
+  } catch (e) {
+    net(false);
+    if (e.server) { msg('err', e.message); $('settings').classList.add('show'); }
+    else msg('warn', 'Offline. Scans will be kept on the phone and sent later.');
+  }
+}
+
+/* ---------- UI helpers ---------- */
+function refresh() {
+  ['ean','model','imei','serial'].forEach(f => { $('c-' + f).classList.toggle('on', !!$(f).value); $(f).classList.toggle('filled', !!$(f).value); });
+}
+function busy(b) { $('saveBtn').disabled = b; $('saveBtn').textContent = b ? 'Saving…' : 'Save'; }
+function net(on) { $('net').className = on ? 'on' : 'off'; }
+let msgTimer;
+function msg(kind, text) {
+  const el = $('msg'); el.className = kind; el.textContent = text;
+  clearTimeout(msgTimer); msgTimer = setTimeout(() => el.className = '', kind === 'ok' ? 3000 : 7000);
+}
+let actx;
+function beep(freq = 880, ms = 80) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = freq; o.connect(g); g.connect(actx.destination); g.gain.value = 0.15;
+    o.start(); o.stop(actx.currentTime + ms / 1000);
+  } catch (e) {}
+}
+function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} }
+function focusScan() { if (!cam && !('ontouchstart' in window)) $('scanBox').focus(); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function renderRecent(rows) {
+  $('recent').innerHTML = (rows || []).map(r =>
+    `<tr><td>${esc(String(r.time).split(' ')[1] || r.time)}</td><td class="hide">${esc(r.model)}</td><td class="mono">${esc(r.imei)}</td><td class="mono">${esc(r.serial)}</td></tr>`
+  ).join('') || '<tr><td colspan="4" style="color:#6b7280">Nothing yet</td></tr>';
+}
+
+/* ---------- events ---------- */
+$('scanBox').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    const v = $('scanBox').value.trim(); $('scanBox').value = '';
+    if (v) handleCode(v);
+  }
+});
+F.forEach(f => $(f).addEventListener('input', refresh));
+$('saveBtn').onclick = save;
+$('clearBtn').onclick = () => { ['ean','imei','serial','assignedTo','notes'].forEach(f => $(f).value = ''); refresh(); focusScan(); };
+$('retryBtn').onclick = flushQueue;
+$('gear').onclick = () => { $('cfgUrl').value = cfg.url; $('cfgKey').value = cfg.key; $('cfgName').value = cfg.name; $('settings').classList.toggle('show'); };
+$('cfgSave').onclick = () => {
+  cfg = { url: $('cfgUrl').value.trim(), key: $('cfgKey').value.trim(), name: $('cfgName').value.trim() };
+  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(cfg.url)) return msg('err', 'URL should start with https://script.google.com/ and end with /exec');
+  LS.set('url', cfg.url); LS.set('key', cfg.key); LS.set('name', cfg.name);
+  connect();
+};
+window.addEventListener('online', () => { net(true); flushQueue(); });
+window.addEventListener('offline', () => net(false));
+setInterval(flushQueue, 30000);
+
+/* ---------- camera ---------- */
+$('camBtn').onclick = async () => {
+  if (cam) { await cam.stop().catch(()=>{}); cam = null; $('reader').style.display = 'none'; $('camBtn').textContent = '📷 Start camera scanning'; return; }
+  if (typeof Html5Qrcode === 'undefined') return msg('err', 'Camera library did not load. Check internet, then reload.');
+  if (!window.isSecureContext) return msg('err', 'Camera needs an https:// link. Open the hosted page, not a downloaded file.');
+  $('reader').style.display = 'block';
+  cam = new Html5Qrcode('reader', { formatsToSupport: [
+      Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.EAN_13,
+      Html5QrcodeSupportedFormats.CODE_39, Html5QrcodeSupportedFormats.QR_CODE ],
+    experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false });
+  try {
+    await cam.start({ facingMode: 'environment' },
+      { fps: 12, qrbox: (w, h) => ({ width: Math.floor(w * 0.92), height: Math.max(80, Math.floor(Math.min(h, w) * 0.3)) }),
+        videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] } },
+      text => handleCode(text), () => {});
+    $('camBtn').textContent = '✕ Stop camera';
+  } catch (e) {
+    cam = null; $('reader').style.display = 'none';
+    msg('err', 'Camera unavailable: ' + (e.message || e) + '. Allow camera permission for this site.');
+  }
+};
+
+/* ---------- start ---------- */
+(function init() {
+  const s = LS.get('sticky', {});
+  ['model','spec','colour','ean','office'].forEach(f => { if (s[f]) $(f).value = s[f]; });
+  refresh(); showQueue(); focusScan(); connect();
+})();
+</script>
+</body>
+</html>
