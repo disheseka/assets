@@ -55,6 +55,13 @@
   .ctlrow input[type=range] { flex:1; padding:0; border:0; }
   #torchBtn.on { background:#fde68a; color:#92400e; }
   #reader video { width:100% !important; }
+  #natWrap { display:none; position:relative; margin-top:10px; height:300px; border-radius:10px; overflow:hidden; background:#000; }
+  #natWrap.show { display:block; }
+  #vid { width:100%; height:100%; object-fit:cover; transform-origin:center center; transition:transform .25s; }
+  #guide { position:absolute; left:4%; right:4%; top:50%; height:2px; background:rgba(239,68,68,.85); box-shadow:0 0 6px rgba(239,68,68,.9); }
+  #zoomBadge { position:absolute; right:8px; top:8px; background:rgba(0,0,0,.6); color:#fff; font-size:12px; padding:3px 8px; border-radius:99px; }
+  .zbtns button { flex:1; padding:9px 0; }
+  .zbtns button.on { background:var(--acc); color:#fff; }
   #settings { display:none; }
   #settings.show { display:block; }
   @media (max-width:520px){ .grid { grid-template-columns:1fr 1fr; } .grid .wide { grid-column:1 / -1; } th.hide, td.hide { display:none; } }
@@ -64,7 +71,7 @@
 <header>
   <h1>Device Intake</h1>
   <div class="meta">
-    <div><span id="net"></span><span id="sheetName">Not connected</span></div>
+    <div><span id="net"></span><span id="sheetName">Not connected</span> · <span id="ver"></span></div>
     <div><b id="total">0</b> in sheet · <b id="session">0</b> this session</div>
   </div>
   <button id="gear" type="button" title="Settings" style="padding:8px 10px">⚙︎</button>
@@ -95,15 +102,20 @@
     </div>
     <input id="photoInput" type="file" accept="image/*" capture="environment" style="display:none">
     <div id="reader"></div>
+    <div id="natWrap"><video id="vid" playsinline muted></video><div id="guide"></div><div id="zoomBadge"></div></div>
     <div id="camCtl">
       <div class="ctlrow">
         <select id="camSel"></select>
         <button type="button" id="torchBtn">🔦</button>
       </div>
-      <div class="ctlrow" id="zoomRow">
-        <span>🔍</span><input type="range" id="zoom" min="1" max="5" step="0.1" value="1"><b id="zoomVal">1.0×</b>
+      <div class="ctlrow zbtns" id="zoomRow">
+        <button type="button" data-z="auto" class="on">Auto</button>
+        <button type="button" data-z="1">1×</button>
+        <button type="button" data-z="2">2×</button>
+        <button type="button" data-z="3">3×</button>
+        <button type="button" data-z="4">4×</button>
       </div>
-      <div class="hint">Hold the phone about 15–20 cm away and use zoom instead of moving closer. Tap the picture to refocus. If it stays blurry, pick a different lens.</div>
+      <div class="hint">Hold the phone 15–20 cm away with the label in the middle. Auto zoom steps 1.5× → 2.5× → 3.5× until it reads the IMEI and serial. Tap the picture to refocus. If it stays blurry, pick a different lens.</div>
     </div>
     <div class="hint">Scan the label barcodes in any order. IMEI, serial and product barcode are recognised automatically. <b>Photo of label</b> reads the whole label at once with your normal camera app.</div>
   </div>
@@ -147,6 +159,7 @@ const DEFAULT_URL = '';   // e.g. 'https://script.google.com/macros/s/AKfy.../ex
 const DEFAULT_KEY = '';   // must match API_KEY in Code.gs
 /* =========================================================================== */
 
+const APP_VERSION = 'v3';
 const $ = id => document.getElementById(id);
 const F = ['model','spec','colour','ean','imei','serial','office','assignedTo','notes'];
 const LS = {
@@ -178,10 +191,15 @@ function classify(raw) {
 }
 
 /* ---------- handle one scanned code ---------- */
+const seen = new Map();        // code -> last time handled
+const justSaved = new Set();   // IMEIs/serials already saved this session
 function handleCode(raw) {
   const now = Date.now();
-  if (raw === lastCode && now - lastAt < 2500) return;   // camera reads the same code repeatedly
-  lastCode = raw; lastAt = now;
+  if (now - (seen.get(raw) || 0) < 2500) return;   // same code read again within 2.5 s
+  seen.set(raw, now);
+  const c0 = classify(raw);
+  if ((c0.type === 'imei' || c0.type === 'serial') && justSaved.has(c0.value)) return;  // box still in view after saving
+  if ($(c0.type) && $(c0.type).value === c0.value) return;                              // already filled, stay quiet
   const c = classify(raw);
   if (c.type === 'imei') {
     if ($('imei').value && $('imei').value !== c.value) { if ($('serial').value) msg('warn', 'New IMEI scanned. Previous unsaved device replaced.'); $('serial').value = ''; }
@@ -227,7 +245,9 @@ async function save() {
   saving = true; busy(true);
   try {
     const r = await api('POST', { key: cfg.key, record: rec });
-    if (r.duplicate) { msg('err', 'Already in the sheet (row ' + r.row + ', same ' + r.field + '). Not saved again.'); beep(180, 400); buzz([100,80,100]); return; }
+    if (r.duplicate) { if (rec.imei) justSaved.add(rec.imei); if (rec.serial) justSaved.add(rec.serial.toUpperCase());
+      ['imei','serial'].forEach(f => $(f).value = ''); refresh();
+      msg('err', 'Already in the sheet (row ' + r.row + ', same ' + r.field + '). Not saved again.'); beep(180, 400); buzz([100,80,100]); return; }
     done(rec, '✓ Saved to row ' + r.row + ': ' + (rec.imei || rec.serial));
     $('total').textContent = r.total; renderRecent(r.recent); net(true);
   } catch (e) {
@@ -237,6 +257,8 @@ async function save() {
   } finally { saving = false; busy(false); }
 }
 function done(rec, text) {
+  if (rec.imei) justSaved.add(rec.imei);
+  if (rec.serial) justSaved.add(rec.serial.toUpperCase());
   sessionCount++; $('session').textContent = sessionCount;
   msg(text.startsWith('✓') ? 'ok' : 'warn', text); beep(1200, 120); buzz(80);
   ['imei','serial','assignedTo','notes'].forEach(f => $(f).value = '');
@@ -334,18 +356,107 @@ window.addEventListener('offline', () => net(false));
 setInterval(flushQueue, 30000);
 
 /* ---------- camera ---------- */
+// Engine A (Android Chrome etc.): native BarcodeDetector on full-resolution frames + auto zoom.
+// Engine B (iPhone etc.): html5-qrcode library.
 const FORMATS = () => [Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.EAN_13,
                        Html5QrcodeSupportedFormats.CODE_39, Html5QrcodeSupportedFormats.QR_CODE];
-let torchOn = false;
+const AUTO_STEPS = [1.5, 2.5, 3.5];
+let torchOn = false, nat = null, zoomMode = 'auto', zoomLevel = 1.5, autoIdx = 0, lastHit = 0, lastStep = 0;
+let hw = { zoom: false, min: 1, max: 1 }, track = null;
 
-async function startCam() {
-  if (typeof Html5Qrcode === 'undefined') return msg('err', 'Camera library did not load. Check internet, then reload.');
+function running() { return !!(cam || nat); }
+
+async function startScan() {
   if (!window.isSecureContext) return msg('err', 'Camera needs an https:// link. Open the hosted page, not a downloaded file.');
-  $('reader').style.display = 'block';
-  cam = new Html5Qrcode('reader', { formatsToSupport: FORMATS(),
-    experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false });
+  if ('BarcodeDetector' in window) {
+    try { if ((await BarcodeDetector.getSupportedFormats()).includes('code_128')) return startNative(); } catch (e) {}
+  }
+  return startLib();
+}
+
+async function startNative() {
+  const supported = await BarcodeDetector.getSupportedFormats();
+  const det = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'code_39', 'qr_code'].filter(f => supported.includes(f)) });
   const devId = LS.get('camId', '');
-  // High resolution + continuous focus; a chosen lens overrides the default back camera.
+  const video = { width: { ideal: 3840 }, height: { ideal: 2160 } };
+  if (devId) video.deviceId = { exact: devId }; else video.facingMode = { ideal: 'environment' };
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video }); }
+  catch (e) {
+    if (devId) { LS.set('camId', ''); return msg('err', 'That lens failed. Tap Live scan again to use the default camera.'); }
+    return msg('err', 'Camera unavailable: ' + (e.message || e) + '. Allow camera permission for this site.');
+  }
+  track = stream.getVideoTracks()[0];
+  try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  hw = caps.zoom ? { zoom: true, min: caps.zoom.min || 1, max: caps.zoom.max || 1 } : { zoom: false, min: 1, max: 1 };
+  const v = $('vid'); v.srcObject = stream; await v.play().catch(() => {});
+  nat = { stream, det, canvas: document.createElement('canvas'), busy: false };
+  $('natWrap').classList.add('show'); $('camCtl').classList.add('show'); $('camBtn').textContent = '✕ Stop';
+  $('torchBtn').style.display = caps.torch ? '' : 'none';
+  await fillLenses(track.getSettings ? track.getSettings().deviceId : '');
+  autoIdx = 0; lastHit = lastStep = Date.now();
+  setZoom(zoomMode === 'auto' ? AUTO_STEPS[0] : +zoomMode);
+  nat.timer = setInterval(nativeTick, 130);
+}
+
+async function nativeTick() {
+  if (!nat || nat.busy) return;
+  const v = $('vid'); if (!v.videoWidth) return;
+  nat.busy = true;
+  try {
+    // Digital zoom = crop the centre of the full-resolution frame (only when the phone has no real zoom).
+    const d = hw.zoom ? Math.max(1, zoomLevel / Math.min(zoomLevel, hw.max)) : zoomLevel;
+    const cw = Math.round(v.videoWidth / d), ch = Math.round(v.videoHeight / d);
+    const up = cw < 1200 ? 2 : 1;                       // upscale small crops so thin bars stay readable
+    nat.canvas.width = cw * up; nat.canvas.height = ch * up;
+    const ctx = nat.canvas.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(v, (v.videoWidth - cw) / 2, (v.videoHeight - ch) / 2, cw, ch, 0, 0, cw * up, ch * up);
+    const found = await nat.det.detect(nat.canvas);
+    for (const b of found) {
+      const t = classify(b.rawValue).type;
+      if (t === 'imei' || t === 'serial') lastHit = Date.now();
+      handleCode(b.rawValue);
+    }
+  } catch (e) {}
+  nat && (nat.busy = false);
+  autoZoomStep();
+}
+
+function autoZoomStep() {
+  if (zoomMode !== 'auto') return;
+  const now = Date.now();
+  const needs = !$('imei').value || !$('serial').value;
+  // Still missing IMEI/serial and nothing small read for 1.3 s -> try the next zoom level.
+  if (needs && now - lastHit > 1300 && now - lastStep > 1300) {
+    autoIdx = (autoIdx + 1) % AUTO_STEPS.length; lastStep = now;
+    setZoom(AUTO_STEPS[autoIdx]);
+  }
+}
+
+function setZoom(z) {
+  zoomLevel = z;
+  $('zoomBadge').textContent = (zoomMode === 'auto' ? 'Auto ' : '') + z.toFixed(1) + '×';
+  if (nat) {
+    if (hw.zoom) {
+      const real = Math.min(hw.max, Math.max(hw.min, z));
+      track.applyConstraints({ advanced: [{ zoom: real }] }).catch(() => {});
+      const extra = z / real;                                   // beyond the lens limit -> digital
+      $('vid').style.transform = extra > 1.01 ? `scale(${extra})` : '';
+    } else {
+      $('vid').style.transform = `scale(${z})`;               // preview matches the digital crop
+    }
+  } else if (cam) {
+    cam.applyVideoConstraints({ advanced: [{ zoom: z }] }).catch(() => {});
+  }
+}
+
+async function startLib() {
+  if (typeof Html5Qrcode === 'undefined') return msg('err', 'Camera library did not load. Check internet, then reload.');
+  $('reader').style.display = 'block';
+  cam = new Html5Qrcode('reader', { formatsToSupport: FORMATS(), verbose: false });
+  const devId = LS.get('camId', '');
   const vc = { width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] };
   if (devId) vc.deviceId = { exact: devId }; else vc.facingMode = 'environment';
   try {
@@ -358,65 +469,55 @@ async function startCam() {
     if (devId) { LS.set('camId', ''); return msg('err', 'That lens failed. Tap Live scan again to use the default camera.'); }
     return msg('err', 'Camera unavailable: ' + (e.message || e) + '. Allow camera permission for this site.');
   }
-  $('camBtn').textContent = '✕ Stop';
-  $('camCtl').classList.add('show');
-  setupControls();
+  $('camBtn').textContent = '✕ Stop'; $('camCtl').classList.add('show');
+  let caps = {}; try { caps = cam.getRunningTrackCapabilities() || {}; } catch (e) {}
+  $('zoomRow').style.display = caps.zoom ? '' : 'none';
+  $('torchBtn').style.display = caps.torch ? '' : 'none';
+  if (caps.zoom) setZoom(2);
+  let cur = ''; try { cur = cam.getRunningTrackSettings().deviceId; } catch (e) {}
+  fillLenses(cur);
+}
+
+async function fillLenses(cur) {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    $('camSel').innerHTML = cams.map((c, i) =>
+      `<option value="${esc(c.deviceId)}" ${c.deviceId === cur ? 'selected' : ''}>${esc(c.label || 'Camera ' + (i + 1))}</option>`).join('');
+    $('camSel').style.display = cams.length > 1 ? '' : 'none';
+  } catch (e) { $('camSel').style.display = 'none'; }
 }
 
 async function stopCam() {
   if (cam) await cam.stop().catch(() => {});
-  cam = null; torchOn = false;
-  $('reader').style.display = 'none'; $('camCtl').classList.remove('show');
-  $('torchBtn').classList.remove('on'); $('camBtn').textContent = '📷 Live scan';
+  if (nat) { clearInterval(nat.timer); nat.stream.getTracks().forEach(t => t.stop()); }
+  cam = null; nat = null; track = null; torchOn = false;
+  $('reader').style.display = 'none'; $('natWrap').classList.remove('show'); $('camCtl').classList.remove('show');
+  $('vid').style.transform = ''; $('torchBtn').classList.remove('on'); $('camBtn').textContent = '📷 Live scan';
 }
 
-async function setupControls() {
-  // Lens list (phones with several back cameras often open the wide lens, which can't focus close up)
-  try {
-    const cams = await Html5Qrcode.getCameras();
-    const cur = (cam.getRunningTrackSettings && cam.getRunningTrackSettings().deviceId) || LS.get('camId', '');
-    $('camSel').innerHTML = cams.map((c, i) =>
-      `<option value="${esc(c.id)}" ${c.id === cur ? 'selected' : ''}>${esc(c.label || 'Camera ' + (i + 1))}</option>`).join('');
-    $('camSel').style.display = cams.length > 1 ? '' : 'none';
-  } catch (e) { $('camSel').style.display = 'none'; }
-
-  let caps = {};
-  try { caps = cam.getRunningTrackCapabilities() || {}; } catch (e) {}
-  // Zoom
-  if (caps.zoom) {
-    const z = $('zoom');
-    z.min = caps.zoom.min || 1; z.max = Math.min(caps.zoom.max || 5, 8); z.step = caps.zoom.step || 0.1;
-    const want = Math.min(+z.max, Math.max(+z.min, LS.get('zoom', 2)));   // start at 2× by default
-    z.value = want; applyZoom(want);
-    $('zoomRow').style.display = '';
-  } else {
-    $('zoomRow').style.display = 'none';
-  }
-  $('torchBtn').style.display = caps.torch ? '' : 'none';
-}
-
-function applyZoom(v) {
-  $('zoomVal').textContent = (+v).toFixed(1) + '×';
-  if (cam) cam.applyVideoConstraints({ advanced: [{ zoom: +v }] }).catch(() => {});
-  LS.set('zoom', +v);
-}
-
-$('camBtn').onclick = () => cam ? stopCam() : startCam();
-$('zoom').addEventListener('input', e => applyZoom(e.target.value));
-$('camSel').onchange = async e => { LS.set('camId', e.target.value); await stopCam(); startCam(); };
+$('camBtn').onclick = () => running() ? stopCam() : startScan();
+document.querySelectorAll('#zoomRow button').forEach(b => b.onclick = () => {
+  zoomMode = b.dataset.z;
+  document.querySelectorAll('#zoomRow button').forEach(x => x.classList.toggle('on', x === b));
+  autoIdx = 0; lastStep = Date.now();
+  setZoom(zoomMode === 'auto' ? AUTO_STEPS[0] : +zoomMode);
+});
+$('camSel').onchange = async e => { LS.set('camId', e.target.value); await stopCam(); startScan(); };
 $('torchBtn').onclick = () => {
-  if (!cam) return;
   torchOn = !torchOn;
-  cam.applyVideoConstraints({ advanced: [{ torch: torchOn }] }).catch(() => {});
+  const p = nat ? track.applyConstraints({ advanced: [{ torch: torchOn }] })
+          : cam ? cam.applyVideoConstraints({ advanced: [{ torch: torchOn }] }) : null;
+  p && p.catch(() => {});
   $('torchBtn').classList.toggle('on', torchOn);
 };
-// Tap the picture to force a refocus
-$('reader').addEventListener('click', () => {
-  if (!cam) return;
-  cam.applyVideoConstraints({ advanced: [{ focusMode: 'single-shot' }] })
-    .then(() => setTimeout(() => cam && cam.applyVideoConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 800))
-    .catch(() => {});
-});
+function refocus() {
+  const t = nat ? track : null;
+  const apply = c => t ? t.applyConstraints(c) : cam ? cam.applyVideoConstraints(c) : Promise.reject();
+  apply({ advanced: [{ focusMode: 'single-shot' }] })
+    .then(() => setTimeout(() => apply({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 800)).catch(() => {});
+}
+$('reader').addEventListener('click', refocus);
+$('natWrap').addEventListener('click', refocus);
 
 /* ---------- photo of the whole label ---------- */
 $('photoBtn').onclick = () => $('photoInput').click();
@@ -445,7 +546,8 @@ $('photoInput').onchange = async e => {
   if (!codes.length) return msg('err', 'No barcode found. Take the photo closer, in good light, and keep the label flat and sharp.');
   const prevAuto = $('autoSave').checked;
   $('autoSave').checked = false;                 // read everything first, then save once
-  [...new Set(codes)].forEach(c => { lastCode = ''; handleCode(c); });
+  seen.clear();
+  [...new Set(codes)].forEach(c => handleCode(c));
   $('autoSave').checked = prevAuto;
   const got = ['imei', 'serial', 'ean'].filter(f => $(f).value).map(f => f.toUpperCase()).join(', ');
   msg('ok', 'Found ' + codes.length + ' barcode(s): ' + (got || 'none recognised'));
@@ -456,6 +558,7 @@ $('photoInput').onchange = async e => {
 (function init() {
   const s = LS.get('sticky', {});
   ['model','spec','colour','ean','office'].forEach(f => { if (s[f]) $(f).value = s[f]; });
+  $('ver').textContent = APP_VERSION;
   refresh(); showQueue(); focusScan(); connect();
 })();
 </script>
